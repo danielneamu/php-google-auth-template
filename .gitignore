@@ -1,0 +1,17 @@
+# Secrets
+.env
+auth/.env
+
+# SQLite database and WAL/SHM side files (contain user data)
+auth/auth.sqlite
+auth/auth.sqlite-wal
+auth/auth.sqlite-shm
+
+# Internal docs that may contain secrets; keep the public README tracked
+*.md
+!README.md
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+*.swp
