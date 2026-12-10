@@ -131,6 +131,59 @@ function b64url_decode(string $data): string
     return $decoded === false ? '' : $decoded;
 }
 
+// Best-effort client IP. X-Forwarded-For is only honoured when the direct peer
+// is a configured trusted proxy, so clients cannot spoof their own address.
+function client_ip(): string
+{
+    $remote = (string)($_SERVER['REMOTE_ADDR'] ?? 'unknown');
+    $trusted = (string)env('TRUSTED_PROXY', '');
+    if ($trusted !== '') {
+        $allowed = array_map('trim', explode(',', $trusted));
+        if (in_array('*', $allowed, true) || in_array($remote, $allowed, true)) {
+            $forwarded = trim(explode(',', (string)($_SERVER['HTTP_X_FORWARDED_FOR'] ?? ''))[0]);
+            if (filter_var($forwarded, FILTER_VALIDATE_IP)) {
+                return $forwarded;
+            }
+        }
+    }
+    return $remote;
+}
+
+// Simple per-IP, per-bucket rate limiter backed by files in AUTH_DATA_DIR.
+// Storage failures are logged and allowed through so a bad data dir cannot
+// lock every user out; only requests over the limit are rejected.
+function rate_limit(string $bucket, int $max, int $window): void
+{
+    $dir = AUTH_DATA_DIR . '/ratelimit';
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0700, true);
+    }
+    if (!is_dir($dir) || !is_writable($dir)) {
+        error_log('AUTH CONFIG ERROR: rate-limit directory not writable: ' . $dir);
+        return;
+    }
+    $ip = client_ip();
+    $file = $dir . '/' . hash('sha256', $bucket . '|' . $ip);
+    $now = time();
+    $data = null;
+    if (is_file($file)) {
+        $data = json_decode((string)file_get_contents($file), true);
+    }
+    if (!is_array($data) || ($now - (int)($data['start'] ?? 0)) > $window) {
+        $data = ['start' => $now, 'count' => 0];
+    }
+    $data['count'] = (int)($data['count'] ?? 0) + 1;
+    file_put_contents($file, json_encode($data), LOCK_EX);
+    if ($data['count'] > $max) {
+        error_log('AUTH rate limit hit: bucket=' . $bucket . ' ip=' . $ip);
+        http_response_code(429);
+        header('Retry-After: ' . $window);
+        header('Content-Type: text/plain; charset=utf-8');
+        echo "429 Too Many Requests\n";
+        exit;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Session setup (must run before session_start)
 // ---------------------------------------------------------------------------
@@ -144,7 +197,15 @@ function is_https(): bool
         return true;
     }
     if (strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https') {
-        return true;
+        // Only trust the header from a configured proxy, not from any client.
+        $trusted = (string)env('TRUSTED_PROXY', '');
+        if ($trusted !== '') {
+            $remote = (string)($_SERVER['REMOTE_ADDR'] ?? '');
+            $allowed = array_map('trim', explode(',', $trusted));
+            if (in_array('*', $allowed, true) || in_array($remote, $allowed, true)) {
+                return true;
+            }
+        }
     }
     return false;
 }

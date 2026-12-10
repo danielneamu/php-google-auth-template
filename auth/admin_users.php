@@ -93,7 +93,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     try {
         if ($action === 'add') {
             $email = strtolower(trim((string)($_POST['email'] ?? '')));
-            if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            if (strlen($email) > 254 || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
                 $_SESSION['flash'] = 'Invalid email address.';
             } else {
                 $stmt = db()->prepare("INSERT INTO users (email, role, is_active) VALUES (?, 'user', 1)");
@@ -115,6 +115,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         error_log('AUTH admin action failed: ' . $ex->getMessage());
         $_SESSION['flash'] = 'Operation failed. See server logs.';
     }
+
+    error_log('AUTH admin action "' . $action . '" by admin_id=' . (int)$admin['id']
+        . ' target=' . (string)($_POST['email'] ?? ($_POST['id'] ?? '')));
 
     redirect('admin_users.php');
 }

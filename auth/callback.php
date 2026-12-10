@@ -172,4 +172,6 @@ $_SESSION['auth_time'] = time();
 $update = db()->prepare('UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = ?');
 $update->execute([(int)$user['id']]);
 
+error_log('AUTH login ok: user_id=' . (int)$user['id'] . ' email=' . $email);
+
 redirect((string)env('APP_HOME_URL'));
