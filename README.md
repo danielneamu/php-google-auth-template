@@ -132,6 +132,7 @@ Copy `auth/.env.example` to `auth/.env` and edit the values:
 | `APP_HOME_URL` | Yes | Where users land after login, e.g. `https://example.com/authtest/dashboard.php`. |
 | `APP_LOGOUT_URL` | Yes | Where users land after logout, e.g. `https://example.com/authtest/index.php`. |
 | `SESSION_NAME` | No | Custom session cookie name (defaults to `app_sid`). Use a unique value per app on the same domain. |
+| `SESSION_IDLE_TIMEOUT` | No | Server-side session idle timeout in seconds (default `1440`). A session idle longer than this may be garbage-collected and require re-login. |
 | `SESSION_INSECURE` | No | Set to `1` only for local HTTP development. Leave `0` in production. |
 
 Notes:
@@ -140,6 +141,11 @@ Notes:
   own lines.
 - Both `APP_*` URLs and `OAUTH_CALLBACK_URL` must be absolute.
 - The app works in a subfolder; all URLs come from `.env`.
+- `SESSION_IDLE_TIMEOUT` controls the server-side idle timeout (PHP
+  `session.gc_maxlifetime`). The browser cookie remains a session cookie (no
+  fixed lifetime). Expiry is enforced by PHP's probabilistic garbage collector,
+  so the actual re-login may happen shortly after the idle window. When a
+  session expires, protected pages redirect to `login.php`.
 
 ## First run
 
@@ -182,6 +188,9 @@ OAuth endpoints differ.
   local HTTP development.
 - Access is enforced on every request against the live database, so deactivating
   a user locks them out on their next request.
+- Sessions idle longer than `SESSION_IDLE_TIMEOUT` (default 24 minutes) may be
+  garbage-collected; the user is then redirected to `login.php` on the next
+  protected request.
 
 ## Troubleshooting
 

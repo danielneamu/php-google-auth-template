@@ -139,6 +139,13 @@ if (session_status() !== PHP_SESSION_ACTIVE) {
     $secure = is_https() && env('SESSION_INSECURE') !== '1';
 
     ini_set('session.use_strict_mode', '1');
+    // Idle timeout for server-side session data. Falls back to PHP's default
+    // (1440s) when unset or invalid.
+    $idleSeconds = (int)env('SESSION_IDLE_TIMEOUT', '1440');
+    if ($idleSeconds < 60) {
+        $idleSeconds = 1440;
+    }
+    ini_set('session.gc_maxlifetime', (string)$idleSeconds);
     session_name((string)env('SESSION_NAME', 'app_sid'));
     session_set_cookie_params([
         'lifetime' => 0,
