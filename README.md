@@ -28,15 +28,17 @@ authtest/
 ├── dashboard.php        # protected demo page, calls require_login()
 ├── README.md
 └── auth/
-    ├── .htaccess        # blocks .env, SQLite files, config.php, guard.php
+    ├── .htaccess        # blocks .env, DB, session/rate-limit files, config.php, guard.php
     ├── .env.example     # configuration template (copy to .env)
     ├── .env             # your real credentials (never commit)
     ├── auth.sqlite      # auto-created on first run
+    ├── sessions/        # private PHP session files (auto-created, gitignored)
+    ├── ratelimit/       # login rate-limit state (auto-created, gitignored)
     ├── config.php       # .env loader, session setup, SQLite bootstrap, provider URLs
     ├── guard.php        # require_login(), require_admin(), current_user()
-    ├── login.php        # starts the OAuth flow (state + PKCE)
-    ├── callback.php     # validates, exchanges code, checks whitelist, creates session
-    ├── logout.php       # destroys the session, provider logout
+    ├── login.php        # starts the OAuth flow (state + nonce + PKCE)
+    ├── callback.php     # validates tokens, checks whitelist, creates session
+    ├── logout.php       # POST+CSRF only; destroys session, provider logout
     └── admin_users.php  # admin UI to manage the whitelist
 ```
 
@@ -132,8 +134,11 @@ Copy `auth/.env.example` to `auth/.env` and edit the values:
 | `APP_HOME_URL` | Yes | Where users land after login, e.g. `https://example.com/authtest/dashboard.php`. |
 | `APP_LOGOUT_URL` | Yes | Where users land after logout, e.g. `https://example.com/authtest/index.php`. |
 | `SESSION_NAME` | No | Custom session cookie name (defaults to `app_sid`). Use a unique value per app on the same domain. |
-| `SESSION_IDLE_TIMEOUT` | No | Server-side session idle timeout in seconds (default `1440`). A session idle longer than this may be garbage-collected and require re-login. |
+| `SESSION_IDLE_TIMEOUT` | No | Idle timeout in seconds (default `1440`). Enforced by the app on every authenticated request; an idle session is destroyed and the user must sign in again. |
+| `SESSION_ABSOLUTE_TIMEOUT` | No | Maximum total session lifetime in seconds (default `0` = disabled). Forces re-login even under continuous activity. |
+| `SESSION_COOKIE_PATH` | No | Explicit cookie path (defaults to the folder of `APP_HOME_URL`). Set this if the auth pages live in a different folder than the home URL. |
 | `SESSION_INSECURE` | No | Set to `1` only for local HTTP development. Leave `0` in production. |
+| `TRUSTED_PROXY` | No | Comma-separated proxy IPs (or `*`) whose `X-Forwarded-Proto`/`X-Forwarded-For` headers are trusted. Leave empty unless behind a reverse proxy. |
 
 Notes:
 
@@ -141,11 +146,37 @@ Notes:
   own lines.
 - Both `APP_*` URLs and `OAUTH_CALLBACK_URL` must be absolute.
 - The app works in a subfolder; all URLs come from `.env`.
-- `SESSION_IDLE_TIMEOUT` controls the server-side idle timeout (PHP
-  `session.gc_maxlifetime`). The browser cookie remains a session cookie (no
-  fixed lifetime). Expiry is enforced by PHP's probabilistic garbage collector,
-  so the actual re-login may happen shortly after the idle window. When a
-  session expires, protected pages redirect to `login.php`.
+- Session expiry is enforced in application code (not only by PHP's garbage
+  collector, which is disabled on Debian/Ubuntu and uses a shared directory).
+  When a session expires, protected pages redirect to `login.php`.
+- `AUTH_DATA_DIR` is a **server environment variable**, not an `.env` key (it
+  tells the app where `.env` lives). See "Deploying as a plugin" below.
+
+## Deploying as a plugin
+
+When this code is dropped into an existing site, `auth/` sits inside the host's
+web root. Two things matter for security:
+
+1. **Keep secrets out of the web root.** Set a real server env var pointing at a
+   private folder, e.g. in the host vhost or its `.htaccess`:
+
+   ```
+   SetEnv AUTH_DATA_DIR /var/www/private/authtest
+   ```
+
+   Then place `.env` (and optionally the SQLite DB) in that folder. PHP sessions
+   and rate-limit state are written there too. The folder must be writable by the
+   Apache/FPM user and outside any web root. Without this, the app falls back to
+   `auth/`, protected only by `.htaccess`.
+
+2. **Protect development files the host web root exposes.** This plugin cannot
+   control its parent document root. On the dev machine `.git/`, `Plan.md` and
+   `AGENTS.md` were downloadable over HTTP, which leaks source and history. Before
+   going public, ensure the host site denies `.git`, `*.md`, and dotfiles, or keep
+   those files out of the deployed copy.
+
+If Apache is not configured with `AllowOverride`, the `auth/.htaccess` denies are
+ignored: secrets must live outside the web root.
 
 ## First run
 
@@ -179,18 +210,35 @@ OAuth endpoints differ.
 ## Security notes
 
 - Never commit `auth/.env`. It holds real secrets. This repository's
-  `.gitignore` already excludes it.
+  `.gitignore` already excludes it. Set it `640` and group-owned by the web user
+  (the SQLite file too), not world-readable.
 - Always use HTTPS in production. Google requires it, and the session cookie is
-  marked `Secure` automatically on HTTPS.
-- `auth/.htaccess` blocks direct HTTP access to `.env`, SQLite files, `config.php`,
-  and `guard.php`. Keep it in place and ensure Apache allows overrides.
+  marked `Secure` automatically on HTTPS. `X-Forwarded-Proto` is only trusted
+  from IPs listed in `TRUSTED_PROXY`.
+- `auth/.htaccess` blocks direct HTTP access to `.env`, the SQLite DB,
+  `config.php`, `guard.php`, `sess_*` session files, and `*.md`. Keep it in place,
+  ensure Apache allows overrides, and prefer `AUTH_DATA_DIR` outside the web root
+  (see "Deploying as a plugin").
 - `SESSION_INSECURE=1` disables the `Secure` cookie flag and must be used only for
   local HTTP development.
+- Session IDs are regenerated on login (`session_regenerate_id(true)`) and
+  strict mode is enabled. Idle and absolute timeouts are enforced in the app, and
+  session files live in a per-app directory, not the shared system path.
+- The `id_token` is validated for `iss`, `aud`, `exp`, and a single-use `nonce`.
+  On first login each email is bound to the provider `sub`; a later mismatch is
+  rejected, so a reassigned email cannot inherit access.
 - Access is enforced on every request against the live database, so deactivating
   a user locks them out on their next request.
-- Sessions idle longer than `SESSION_IDLE_TIMEOUT` (default 24 minutes) may be
-  garbage-collected; the user is then redirected to `login.php` on the next
-  protected request.
+- Responses from `auth/` carry `Content-Security-Policy` (with
+  `frame-ancestors 'none'`), `X-Frame-Options: DENY`, `X-Content-Type-Options:
+  nosniff`, `Referrer-Policy: no-referrer`, and HSTS on HTTPS. Authenticated
+  pages are not cached.
+- Logout is POST + CSRF only, so third-party pages cannot force a sign-out.
+- `login.php` is rate limited per IP (30 starts/minute) and logs logins, denials,
+  session expiry, logout, and admin actions to the server error log. Token
+  responses are never logged.
+- For a public site also add server-level rate limiting (e.g. `mod_evasive`,
+  fail2ban) and set `expose_php=Off`, `ServerTokens Prod`.
 
 ## Troubleshooting
 
@@ -202,7 +250,16 @@ OAuth endpoints differ.
 - **`Configuration error`:** a required key is missing or empty in `auth/.env`, or
   `AUTH_PROVIDER` is not `auth0`/`google`. Check the server error log for the
   specific key.
-- **SQLite cannot be opened / written:** ensure the Apache user can write inside
-  `auth/` and that `pdo_sqlite` is installed.
+- **SQLite cannot be opened / written:** ensure the web user can write the data
+  directory (or `auth/`), that it and the DB are group-owned by the web user, and
+  that `pdo_sqlite` is installed.
 - **Login loop or cookie not set on HTTP:** set `SESSION_INSECURE=1` for local HTTP
-  development, or use HTTPS.
+  development, or use HTTPS. If the auth pages and `APP_HOME_URL` are in different
+  folders, set `SESSION_COOKIE_PATH` explicitly.
+- **"session directory not writable" in the log:** the web user cannot write
+  `AUTH_DATA_DIR/sessions` (or `auth/sessions`). Fix ownership/permissions.
+- **`429 Too Many Requests`:** the per-IP login rate limit (30/minute) was hit.
+  Wait for the window to pass or raise the limit in `auth/login.php`.
+- **`Access denied ... bound to a different sign-in identity`:** the email is
+  already linked to another provider `sub`. Clear `provider_sub` for that row to
+  re-bind deliberately.
