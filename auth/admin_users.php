@@ -51,10 +51,14 @@ function admin_mutate(array $admin, string $action, int $id): string
             $stmt = $pdo->prepare('UPDATE users SET is_active = ? WHERE id = ?');
             $stmt->execute([$newActive, $id]);
             $message = $newActive === 1 ? 'User activated.' : 'User deactivated.';
-        } else {
+        } elseif ($action === 'delete') {
             $stmt = $pdo->prepare('DELETE FROM users WHERE id = ?');
             $stmt->execute([$id]);
             $message = 'User deleted.';
+        } else {
+            // Unknown actions must never mutate data (historically fell through to DELETE).
+            $pdo->exec('ROLLBACK');
+            return 'Unknown action.';
         }
 
         $pdo->exec('COMMIT');
@@ -80,6 +84,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     }
 
     $action = is_string($_POST['action'] ?? null) ? $_POST['action'] : '';
+    $allowedActions = ['add', 'toggle_role', 'toggle_active', 'delete'];
+    if (!in_array($action, $allowedActions, true)) {
+        error_log('AUTH admin: rejected unknown action "' . $action . '"');
+        $_SESSION['flash'] = 'Unknown action.';
+        redirect('admin_users.php');
+    }
     try {
         if ($action === 'add') {
             $email = strtolower(trim((string)($_POST['email'] ?? '')));
