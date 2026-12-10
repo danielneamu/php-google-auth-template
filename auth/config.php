@@ -149,6 +149,13 @@ function client_ip(): string
     return $remote;
 }
 
+// Request-scoped audit/security log. Always carries the client IP in a fixed
+// "AUTH ip=<addr> " prefix so fail2ban can match it regardless of PHP SAPI.
+function auth_log(string $message): void
+{
+    error_log('AUTH ip=' . client_ip() . ' ' . $message);
+}
+
 // Simple per-IP, per-bucket rate limiter backed by files in AUTH_DATA_DIR.
 // Storage failures are logged and allowed through so a bad data dir cannot
 // lock every user out; only requests over the limit are rejected.
@@ -175,7 +182,7 @@ function rate_limit(string $bucket, int $max, int $window): void
     $data['count'] = (int)($data['count'] ?? 0) + 1;
     file_put_contents($file, json_encode($data), LOCK_EX);
     if ($data['count'] > $max) {
-        error_log('AUTH rate limit hit: bucket=' . $bucket . ' ip=' . $ip);
+        auth_log('rate limit hit: bucket=' . $bucket);
         http_response_code(429);
         header('Retry-After: ' . $window);
         header('Content-Type: text/plain; charset=utf-8');
@@ -323,7 +330,7 @@ function enforce_session_timeout(): bool
     $absoluteExpired = $absoluteLimit > 0 && ($now - $started) > $absoluteLimit;
     if ($idleExpired || $absoluteExpired) {
         $reason = $absoluteExpired ? 'absolute' : 'idle';
-        error_log('AUTH session expired (' . $reason . ') for user_id=' . (int)$_SESSION['user_id']);
+        auth_log('session expired (' . $reason . ') for user_id=' . (int)$_SESSION['user_id']);
         destroy_session();
         return false;
     }

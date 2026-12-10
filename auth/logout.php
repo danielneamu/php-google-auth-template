@@ -19,7 +19,7 @@ if (!is_string($token) || empty($_SESSION['csrf']) || !hash_equals($_SESSION['cs
     exit;
 }
 
-error_log('AUTH logout: user_id=' . (int)($_SESSION['user_id'] ?? 0));
+auth_log('logout: user_id=' . (int)($_SESSION['user_id'] ?? 0));
 
 destroy_session();
 

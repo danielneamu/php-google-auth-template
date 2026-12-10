@@ -135,7 +135,7 @@ Copy `auth/.env.example` to `auth/.env` and edit the values:
 | `APP_LOGOUT_URL` | Yes | Where users land after logout, e.g. `https://example.com/authtest/index.php`. |
 | `SESSION_NAME` | No | Custom session cookie name (defaults to `app_sid`). Use a unique value per app on the same domain. |
 | `SESSION_IDLE_TIMEOUT` | No | Idle timeout in seconds (default `1440`). Enforced by the app on every authenticated request; an idle session is destroyed and the user must sign in again. |
-| `SESSION_ABSOLUTE_TIMEOUT` | No | Maximum total session lifetime in seconds (default `0` = disabled). Forces re-login even under continuous activity. |
+| `SESSION_ABSOLUTE_TIMEOUT` | No | Maximum total session lifetime in seconds (default `43200` = 12h; `0` disables). Forces re-login even under continuous activity. |
 | `SESSION_COOKIE_PATH` | No | Explicit cookie path (defaults to the folder of `APP_HOME_URL`). Set this if the auth pages live in a different folder than the home URL. |
 | `SESSION_INSECURE` | No | Set to `1` only for local HTTP development. Leave `0` in production. |
 | `TRUSTED_PROXY` | No | Comma-separated proxy IPs (or `*`) whose `X-Forwarded-Proto`/`X-Forwarded-For` headers are trusted. Leave empty unless behind a reverse proxy. |
@@ -258,8 +258,130 @@ OAuth endpoints differ.
   folders, set `SESSION_COOKIE_PATH` explicitly.
 - **"session directory not writable" in the log:** the web user cannot write
   `AUTH_DATA_DIR/sessions` (or `auth/sessions`). Fix ownership/permissions.
-- **`429 Too Many Requests`:** the per-IP login rate limit (30/minute) was hit.
-  Wait for the window to pass or raise the limit in `auth/login.php`.
+- **`429 Too Many Requests`:** the per-IP login/callback rate limit (30/minute)
+  was hit. Wait for the window to pass or raise the limit in `auth/login.php`
+  and `auth/callback.php`.
 - **`Access denied ... bound to a different sign-in identity`:** the email is
   already linked to another provider `sub`. Clear `provider_sub` for that row to
   re-bind deliberately.
+
+## Server-level hardening
+
+The application protects itself, but a public deployment also needs the
+following at the server and network level. Adjust paths and names to your host.
+
+### 1. Keep secrets and data out of the web root
+
+Point a server env var at a private folder (outside any document root):
+
+```
+# vhost or host .htaccess
+SetEnv AUTH_DATA_DIR /var/www/private/authtest
+```
+
+Permission the secret files so only the web user (and admins) can read them:
+
+```
+chown -R www-data:www-data /var/www/private/authtest /path/to/authtest/auth
+chmod 750 /var/www/private/authtest
+chmod 640 /var/www/private/authtest/.env /path/to/authtest/auth/auth.sqlite
+```
+
+Back up `auth.sqlite` (it holds the whitelist) on a schedule.
+
+### 2. Deny development files in the host document root
+
+The plugin cannot control its parent docroot. Ensure the host denies dotfiles,
+`.git/` and `*.md`, for example in the host vhost:
+
+```
+<DirectoryMatch "/\.git/">
+    Require all denied
+</DirectoryMatch>
+<FilesMatch "(^\.|\.md$)">
+    Require all denied
+</FilesMatch>
+```
+
+Verify with `curl -I https://YOUR_DOMAIN/.git/config` (must be 403/404) and the
+same for `Plan.md` / `AGENTS.md`.
+
+### 3. Apache / PHP hardening
+
+```
+ServerTokens Prod
+ServerSignature Off
+TraceEnable Off
+```
+
+In `php.ini`:
+
+```
+expose_php = Off
+display_errors = Off
+log_errors = On
+```
+
+Keep `AllowOverride All` (or at least `Limit`) for `auth/` so the
+`.htaccess` denies apply; otherwise secrets **must** live outside the web root.
+
+### 4. fail2ban
+
+The app logs request-scoped security events with a stable prefix, e.g.:
+
+```
+AUTH ip=203.0.113.7 login denied (not whitelisted or inactive): x@example.com
+AUTH ip=203.0.113.7 rate limit hit: bucket=login
+AUTH ip=203.0.113.7 subject mismatch for user_id=3
+AUTH ip=203.0.113.7 id_token validation failed: ...
+```
+
+Create `/etc/fail2ban/filter.d/authtest.conf`:
+
+```
+[Definition]
+failregex = AUTH ip=<HOST> (login denied|rate limit hit|subject mismatch|id_token validation failed)
+ignoreregex =
+```
+
+Create `/etc/fail2ban/jail.d/authtest.conf`:
+
+```
+[authtest]
+enabled  = true
+filter   = authtest
+logpath  = /var/log/apache2/error.log
+maxretry = 5
+findtime = 600
+bantime  = 3600
+```
+
+Test the regex against real lines before enabling:
+
+```
+fail2ban-regex /var/log/apache2/error.log /etc/fail2ban/filter.d/authtest.conf
+```
+
+Because every log line carries `ip=<HOST>`, the same filter works whether PHP
+runs as `mod_php` or `php-fpm` (where the error log may not prefix the IP).
+
+Optionally add a second jail on the access log for repeated `403`/`429` on
+`/auth/`, or run `mod_evasive` / `mod_security` in front.
+
+### 5. TLS and network
+
+- Force HTTPS (redirect all HTTP to HTTPS) and keep the certificate renewed.
+- Firewall (e.g. `ufw`): allow only 22, 80, 443.
+- Enable unattended security updates.
+- Rotate and monitor logs; alert on repeated `AUTH ip=...` denials.
+
+### 6. Provider settings
+
+- **Google:** keep the OAuth consent screen **Internal** or **Testing** with an
+  explicit test-user list; do not publish the app beyond your users.
+- **Auth0:** disable public sign-ups for the connection; only whitelisted
+  emails can complete sign-in anyway.
+
+Confidence: high on the application-side items (tested), medium on the exact
+fail2ban regexes, which depend on your log format and must be validated with
+`fail2ban-regex`.

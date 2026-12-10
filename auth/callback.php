@@ -3,6 +3,9 @@
 // whitelist and creates the session.
 require_once __DIR__ . '/config.php';
 
+// Throttle callback hits per IP (blocks brute-forcing state/code values).
+rate_limit('callback', 30, 60);
+
 function callback_fail(int $status, string $message): void
 {
     http_response_code($status);
@@ -70,7 +73,7 @@ if ($response === false || $httpStatus < 200 || $httpStatus >= 300) {
     if (is_array($parsed) && isset($parsed['error'])) {
         $tokenError = (string)$parsed['error'];
     }
-    error_log('AUTH token exchange failed: status=' . $httpStatus
+    auth_log('token exchange failed: status=' . $httpStatus
         . ' curl=' . $curlError . ' error=' . $tokenError);
     callback_fail(502, 'Could not complete sign-in with the provider.');
 }
@@ -80,7 +83,7 @@ $idToken = is_array($tokenData) ? ($tokenData['id_token'] ?? null) : null;
 if (!is_string($idToken) || $idToken === '') {
     $tokenError = is_array($tokenData) && isset($tokenData['error'])
         ? (string)$tokenData['error'] : '';
-    error_log('AUTH token response missing id_token: error=' . $tokenError);
+    auth_log('token response missing id_token: error=' . $tokenError);
     callback_fail(502, 'The provider did not return an identity token.');
 }
 
@@ -121,7 +124,7 @@ $nonceOk = is_string($expectedNonce) && $expectedNonce !== ''
     && hash_equals($expectedNonce, $nonce);
 
 if (!$audOk || !$issOk || !$expOk || !$nonceOk) {
-    error_log('AUTH id_token validation failed: aud=' . ($audOk ? 'ok' : 'bad')
+    auth_log('id_token validation failed: aud=' . ($audOk ? 'ok' : 'bad')
         . ' iss=' . ($issOk ? 'ok' : 'bad')
         . ' exp=' . ($expOk ? 'ok' : 'bad')
         . ' nonce=' . ($nonceOk ? 'ok' : 'bad'));
@@ -146,7 +149,7 @@ $stmt->execute([$email]);
 $user = $stmt->fetch();
 
 if (!$user || (int)$user['is_active'] !== 1) {
-    error_log('AUTH login denied (not whitelisted or inactive): ' . $email);
+    auth_log('login denied (not whitelisted or inactive): ' . $email);
     callback_fail(403, 'Access denied. Your account is not authorized.');
 }
 
@@ -156,7 +159,7 @@ if ($user['provider_sub'] === null || $user['provider_sub'] === '') {
     $bind = db()->prepare('UPDATE users SET provider_sub = ? WHERE id = ?');
     $bind->execute([$sub, (int)$user['id']]);
 } elseif (!hash_equals((string)$user['provider_sub'], $sub)) {
-    error_log('AUTH subject mismatch for user_id=' . (int)$user['id']);
+    auth_log('subject mismatch for user_id=' . (int)$user['id']);
     callback_fail(403, 'Access denied. This account is bound to a different sign-in identity.');
 }
 
@@ -172,6 +175,6 @@ $_SESSION['auth_time'] = time();
 $update = db()->prepare('UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = ?');
 $update->execute([(int)$user['id']]);
 
-error_log('AUTH login ok: user_id=' . (int)$user['id'] . ' email=' . $email);
+auth_log('login ok: user_id=' . (int)$user['id'] . ' email=' . $email);
 
 redirect((string)env('APP_HOME_URL'));

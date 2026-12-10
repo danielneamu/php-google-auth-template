@@ -86,7 +86,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     $action = is_string($_POST['action'] ?? null) ? $_POST['action'] : '';
     $allowedActions = ['add', 'toggle_role', 'toggle_active', 'delete'];
     if (!in_array($action, $allowedActions, true)) {
-        error_log('AUTH admin: rejected unknown action "' . $action . '"');
+        auth_log('admin: rejected unknown action "' . $action . '"');
         $_SESSION['flash'] = 'Unknown action.';
         redirect('admin_users.php');
     }
@@ -112,11 +112,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             $_SESSION['flash'] = admin_mutate($admin, (string)$action, (int)($_POST['id'] ?? 0));
         }
     } catch (Throwable $ex) {
-        error_log('AUTH admin action failed: ' . $ex->getMessage());
+        auth_log('admin action failed: ' . $ex->getMessage());
         $_SESSION['flash'] = 'Operation failed. See server logs.';
     }
 
-    error_log('AUTH admin action "' . $action . '" by admin_id=' . (int)$admin['id']
+    auth_log('admin action "' . $action . '" by admin_id=' . (int)$admin['id']
         . ' target=' . (string)($_POST['email'] ?? ($_POST['id'] ?? '')));
 
     redirect('admin_users.php');
