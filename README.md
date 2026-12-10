@@ -69,6 +69,88 @@ authtest/
 On the first run the SQLite database is created automatically and
 `INITIAL_ADMIN_EMAIL` is seeded as the first active `admin`.
 
+## Integrating login and session checks
+
+Use the guard on every page that must be protected. Call it **before any
+output**, so it can send headers and redirect.
+
+### Protect a page
+
+```php
+<?php
+require_once __DIR__ . '/auth/guard.php'; // adjust path to where auth/ lives
+$user = require_login();                    // ['id','email','role']
+?>
+<p>Hello <?= e($user['email']) ?></p>
+```
+
+`require_login()` performs the session check. If the visitor is not signed in,
+the session has expired (idle or absolute timeout), or the account was
+deactivated/deleted, it destroys the session and redirects to `auth/login.php`.
+After a successful sign-in, `callback.php` redirects to `APP_HOME_URL`.
+
+`e()` is the HTML-escaping helper defined in `config.php`.
+
+### Admin-only pages
+
+```php
+<?php
+require_once __DIR__ . '/auth/guard.php';
+$admin = require_admin(); // responds 403 if the user is not an admin
+```
+
+### Endpoints that should not redirect (JSON/AJAX)
+
+```php
+<?php
+require_once __DIR__ . '/auth/guard.php';
+$user = current_user();
+if ($user === null) {
+    http_response_code(401);
+    header('Content-Type: application/json');
+    echo json_encode(['error' => 'unauthenticated']);
+    exit;
+}
+```
+
+### Login and logout
+
+- Login: a plain link to `auth/login.php`.
+- Logout must be a POST carrying the session CSRF token (a GET returns 405):
+
+```php
+<form method="post" action="auth/logout.php">
+    <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf'] ?? '') ?>">
+    <button type="submit">Log out</button>
+</form>
+```
+
+### Gotchas
+
+- **Call the guard first.** Nothing may be printed before `require_login()`.
+- **Path:** `__DIR__ . '/auth/guard.php'` works only when the page sits next to
+  `auth/`; from a subfolder use `__DIR__ . '/../auth/guard.php'`.
+- **Cookie path:** the session cookie is scoped to the folder of `APP_HOME_URL`.
+  Pages outside that folder will not see the session and will loop to login. Set
+  `SESSION_COOKIE_PATH=/` to protect pages across the whole site.
+- **No global protection.** Every protected page must call the guard; an
+  unguarded page is public. Do not rely on hiding links.
+- **State-changing forms on your own pages need their own CSRF check**, reusing
+  the same token:
+
+  ```php
+  if (!hash_equals($_SESSION['csrf'] ?? '', (string)($_POST['csrf'] ?? ''))) {
+      http_response_code(403);
+      exit;
+  }
+  ```
+
+- **Security headers** come from `config.php` (strict CSP, `default-src 'self'`,
+  inline styles allowed). If your pages load external scripts, fonts or images,
+  adjust `send_security_headers()` in `config.php` or they will be blocked.
+- **Static files** served directly by Apache are not protected. To gate images
+  or downloads, serve them through a PHP script that calls `require_login()`.
+
 ## Generating Google OAuth credentials
 
 Use this when `AUTH_PROVIDER=google`.
