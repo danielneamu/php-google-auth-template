@@ -1,7 +1,7 @@
 Options -Indexes
 
-# secrets, DB (including WAL side files), logs
-<FilesMatch "(^\.env.*|\.(sqlite3?|db|sql|log)(-wal|-shm)?)$">
+# secrets, DB (including WAL side files), session/rate-limit files, docs
+<FilesMatch "(^\.|\.(sqlite3?|db|sql|log|md)(-wal|-shm)?$|^sess_)">
     Require all denied
 </FilesMatch>
 

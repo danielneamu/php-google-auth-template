@@ -37,7 +37,23 @@ function env_load(string $path): array
     return $vars;
 }
 
-$ENV = env_load(__DIR__ . '/.env');
+// Data directory for secrets, the SQLite DB and PHP session files. Defaults to
+// this folder so existing installs keep working. For plugin deployments, point
+// the real server environment variable AUTH_DATA_DIR at a folder OUTSIDE the
+// web root (Apache SetEnv / php-fpm env). It cannot live in .env, because .env
+// is one of the files we are locating.
+$dataDir = getenv('AUTH_DATA_DIR');
+$dataDir = ($dataDir === false || $dataDir === '') ? __DIR__ : rtrim($dataDir, '/\\');
+if (!is_dir($dataDir)) {
+    error_log('AUTH CONFIG ERROR: AUTH_DATA_DIR is not a directory: ' . $dataDir);
+    http_response_code(500);
+    header('Content-Type: text/plain; charset=utf-8');
+    echo "Configuration error: AUTH_DATA_DIR is invalid.\n";
+    exit;
+}
+define('AUTH_DATA_DIR', $dataDir);
+
+$ENV = env_load(AUTH_DATA_DIR . '/.env');
 
 function env(string $key, $default = null)
 {
@@ -188,7 +204,7 @@ function db(): PDO
     if ($pdo instanceof PDO) {
         return $pdo;
     }
-    $pdo = new PDO('sqlite:' . __DIR__ . '/auth.sqlite');
+    $pdo = new PDO('sqlite:' . AUTH_DATA_DIR . '/auth.sqlite');
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
     $pdo->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
     $pdo->exec('PRAGMA journal_mode=WAL');
