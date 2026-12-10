@@ -16,7 +16,12 @@ $user = require_login();
         <?php if ($user['role'] === 'admin'): ?>
             <li><a href="auth/admin_users.php">Manage users</a></li>
         <?php endif; ?>
-        <li><a href="auth/logout.php">Log out</a></li>
+        <li>
+            <form method="post" action="auth/logout.php" style="display:inline">
+                <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf'] ?? '') ?>">
+                <button type="submit">Log out</button>
+            </form>
+        </li>
     </ul>
 </body>
 </html>

@@ -64,15 +64,23 @@ $curlError = curl_error($ch);
 curl_close($ch);
 
 if ($response === false || $httpStatus < 200 || $httpStatus >= 300) {
+    // Never log the response body: it can contain tokens.
+    $tokenError = '';
+    $parsed = json_decode((string)$response, true);
+    if (is_array($parsed) && isset($parsed['error'])) {
+        $tokenError = (string)$parsed['error'];
+    }
     error_log('AUTH token exchange failed: status=' . $httpStatus
-        . ' curl=' . $curlError . ' body=' . substr((string)$response, 0, 500));
+        . ' curl=' . $curlError . ' error=' . $tokenError);
     callback_fail(502, 'Could not complete sign-in with the provider.');
 }
 
 $tokenData = json_decode((string)$response, true);
 $idToken = is_array($tokenData) ? ($tokenData['id_token'] ?? null) : null;
 if (!is_string($idToken) || $idToken === '') {
-    error_log('AUTH token response missing id_token: ' . substr((string)$response, 0, 500));
+    $tokenError = is_array($tokenData) && isset($tokenData['error'])
+        ? (string)$tokenData['error'] : '';
+    error_log('AUTH token response missing id_token: error=' . $tokenError);
     callback_fail(502, 'The provider did not return an identity token.');
 }
 
