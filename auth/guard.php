@@ -8,6 +8,9 @@ function load_user(): ?array
     if (empty($_SESSION['user_id'])) {
         return null;
     }
+    if (!enforce_session_timeout()) {
+        return null;
+    }
     $stmt = db()->prepare('SELECT id, email, role, is_active FROM users WHERE id = ?');
     $stmt->execute([(int)$_SESSION['user_id']]);
     $user = $stmt->fetch();

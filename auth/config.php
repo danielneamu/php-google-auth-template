@@ -149,19 +149,65 @@ function is_https(): bool
     return false;
 }
 
+// Parse a positive-integer env value, logging invalid input (never silent).
+function env_positive_int(string $key, int $default): int
+{
+    $raw = env($key);
+    if ($raw === null || $raw === '') {
+        return $default;
+    }
+    if (!ctype_digit((string)$raw) || (int)$raw <= 0) {
+        error_log('AUTH CONFIG WARNING: ' . $key . ' must be a positive integer, got "'
+            . $raw . '"; using ' . $default . '.');
+        return $default;
+    }
+    return (int)$raw;
+}
+
+// Idle timeout (seconds). Enforced in the app, not only by PHP's GC, because
+// Debian/Ubuntu use gc_probability=0 plus a shared save_path and a cron cleaner.
+function session_idle_limit(): int
+{
+    $idle = env_positive_int('SESSION_IDLE_TIMEOUT', 1440);
+    if ($idle < 60) {
+        error_log('AUTH CONFIG WARNING: SESSION_IDLE_TIMEOUT below 60s; using 60.');
+        $idle = 60;
+    }
+    return $idle;
+}
+
+// Absolute session lifetime (seconds). 0 disables the cap. Applied from login.
+function session_absolute_limit(): int
+{
+    $raw = env('SESSION_ABSOLUTE_TIMEOUT');
+    if ($raw === null || $raw === '' || $raw === '0') {
+        return 0;
+    }
+    return env_positive_int('SESSION_ABSOLUTE_TIMEOUT', 0);
+}
+
 if (session_status() !== PHP_SESSION_ACTIVE) {
     $homePath = parse_url((string)env('APP_HOME_URL'), PHP_URL_PATH) ?: '/';
-    $cookiePath = rtrim(dirname($homePath), '/') . '/';
+    $cookiePath = env('SESSION_COOKIE_PATH');
+    if ($cookiePath === null || $cookiePath === '') {
+        $cookiePath = rtrim(dirname($homePath), '/') . '/';
+    }
     $secure = is_https() && env('SESSION_INSECURE') !== '1';
 
-    ini_set('session.use_strict_mode', '1');
-    // Idle timeout for server-side session data. Falls back to PHP's default
-    // (1440s) when unset or invalid.
-    $idleSeconds = (int)env('SESSION_IDLE_TIMEOUT', '1440');
-    if ($idleSeconds < 60) {
-        $idleSeconds = 1440;
+    // Keep session files private to this app instead of the shared system path.
+    $sessionDir = AUTH_DATA_DIR . '/sessions';
+    if (!is_dir($sessionDir)) {
+        @mkdir($sessionDir, 0700, true);
     }
-    ini_set('session.gc_maxlifetime', (string)$idleSeconds);
+    if (is_dir($sessionDir) && is_writable($sessionDir)) {
+        ini_set('session.save_path', $sessionDir);
+    } else {
+        error_log('AUTH CONFIG ERROR: session directory not writable: ' . $sessionDir
+            . '; falling back to the system session path.');
+    }
+
+    ini_set('session.use_strict_mode', '1');
+    ini_set('session.gc_maxlifetime', (string)session_idle_limit());
     session_name((string)env('SESSION_NAME', 'app_sid'));
     session_set_cookie_params([
         'lifetime' => 0,
@@ -192,6 +238,36 @@ function destroy_session(): void
         }
         session_destroy();
     }
+}
+
+// Enforce idle and absolute limits for logged-in sessions. Returns false (after
+// destroying the session and logging why) when the session has expired.
+function enforce_session_timeout(): bool
+{
+    if (empty($_SESSION['user_id'])) {
+        return true;
+    }
+    $now = time();
+    $last = (int)($_SESSION['last_activity'] ?? 0);
+    $started = (int)($_SESSION['auth_time'] ?? 0);
+    if ($last <= 0 || $started <= 0) {
+        // Sessions created before this feature get timestamps on first use.
+        $_SESSION['last_activity'] = $now;
+        $_SESSION['auth_time'] = $started > 0 ? $started : $now;
+        return true;
+    }
+    $idleLimit = session_idle_limit();
+    $absoluteLimit = session_absolute_limit();
+    $idleExpired = $idleLimit > 0 && ($now - $last) > $idleLimit;
+    $absoluteExpired = $absoluteLimit > 0 && ($now - $started) > $absoluteLimit;
+    if ($idleExpired || $absoluteExpired) {
+        $reason = $absoluteExpired ? 'absolute' : 'idle';
+        error_log('AUTH session expired (' . $reason . ') for user_id=' . (int)$_SESSION['user_id']);
+        destroy_session();
+        return false;
+    }
+    $_SESSION['last_activity'] = $now;
+    return true;
 }
 
 // ---------------------------------------------------------------------------

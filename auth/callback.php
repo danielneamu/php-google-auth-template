@@ -108,6 +108,8 @@ $_SESSION['user_id'] = (int)$user['id'];
 $_SESSION['email'] = $email;
 $_SESSION['role'] = $user['role'];
 $_SESSION['csrf'] = bin2hex(random_bytes(16));
+$_SESSION['last_activity'] = time();
+$_SESSION['auth_time'] = time();
 
 $update = db()->prepare('UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = ?');
 $update->execute([(int)$user['id']]);

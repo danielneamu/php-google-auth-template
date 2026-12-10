@@ -6,6 +6,8 @@ auth/.env
 auth/auth.sqlite
 auth/auth.sqlite-wal
 auth/auth.sqlite-shm
+auth/sessions/
+auth/ratelimit/
 
 # Internal docs that may contain secrets; keep the public README tracked
 *.md
