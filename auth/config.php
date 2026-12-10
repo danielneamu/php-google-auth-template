@@ -42,6 +42,10 @@ function env_load(string $path): array
 // the real server environment variable AUTH_DATA_DIR at a folder OUTSIDE the
 // web root (Apache SetEnv / php-fpm env). It cannot live in .env, because .env
 // is one of the files we are locating.
+// The folder must contain .env (create it from .env.example). The SQLite files
+// (auth.sqlite, plus -wal/-shm side files) and the sessions/ and ratelimit/
+// folders are created automatically. The web server user needs read/write on
+// the folder and its contents.
 $dataDir = getenv('AUTH_DATA_DIR');
 $dataDir = ($dataDir === false || $dataDir === '') ? __DIR__ : rtrim($dataDir, '/\\');
 if (!is_dir($dataDir)) {
