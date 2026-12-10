@@ -369,3 +369,29 @@ function login_url(): string
 {
     return str_replace('callback.php', 'login.php', (string)env('OAUTH_CALLBACK_URL'));
 }
+
+// ---------------------------------------------------------------------------
+// Security headers (applied to every page that includes config.php)
+// ---------------------------------------------------------------------------
+
+function send_security_headers(): void
+{
+    if (headers_sent()) {
+        return;
+    }
+    header('X-Content-Type-Options: nosniff');
+    header('X-Frame-Options: DENY');
+    header("Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; "
+        . "img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+    header('Referrer-Policy: no-referrer');
+    header('Cross-Origin-Opener-Policy: same-origin');
+    if (is_https()) {
+        header('Strict-Transport-Security: max-age=31536000');
+    }
+    if (!empty($_SESSION['user_id'])) {
+        header('Cache-Control: no-store, no-cache, must-revalidate, private');
+        header('Pragma: no-cache');
+    }
+}
+
+send_security_headers();
