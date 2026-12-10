@@ -86,6 +86,45 @@ if (!is_array($payload)) {
     callback_fail(502, 'Malformed identity token payload.');
 }
 
+// 4b. Validate standard OIDC claims. The token also arrives over TLS from the
+// token endpoint, but binding (aud/nonce), issuer and freshness are cheap
+// defence in depth.
+$expectedNonce = $_SESSION['oauth_nonce'] ?? null;
+unset($_SESSION['oauth_nonce']);
+$nonce = isset($payload['nonce']) ? (string)$payload['nonce'] : '';
+
+$audClaim = $payload['aud'] ?? null;
+$clientId = (string)env('OAUTH_CLIENT_ID');
+$audOk = is_array($audClaim)
+    ? in_array($clientId, $audClaim, true)
+    : ($audClaim === $clientId);
+
+$iss = isset($payload['iss']) ? (string)$payload['iss'] : '';
+if (env('AUTH_PROVIDER') === 'google') {
+    $issOk = in_array($iss, ['https://accounts.google.com', 'accounts.google.com'], true);
+} else {
+    $issOk = ($iss === 'https://' . rtrim((string)env('OAUTH_DOMAIN'), '/') . '/');
+}
+
+$exp = isset($payload['exp']) ? (int)$payload['exp'] : 0;
+$expOk = $exp > time();
+
+$nonceOk = is_string($expectedNonce) && $expectedNonce !== ''
+    && hash_equals($expectedNonce, $nonce);
+
+if (!$audOk || !$issOk || !$expOk || !$nonceOk) {
+    error_log('AUTH id_token validation failed: aud=' . ($audOk ? 'ok' : 'bad')
+        . ' iss=' . ($issOk ? 'ok' : 'bad')
+        . ' exp=' . ($expOk ? 'ok' : 'bad')
+        . ' nonce=' . ($nonceOk ? 'ok' : 'bad'));
+    callback_fail(403, 'Identity token validation failed.');
+}
+
+$sub = isset($payload['sub']) ? (string)$payload['sub'] : '';
+if ($sub === '') {
+    callback_fail(502, 'Identity token is missing the subject.');
+}
+
 $email = isset($payload['email']) ? strtolower(trim((string)$payload['email'])) : '';
 $verified = $payload['email_verified'] ?? false;
 $isVerified = ($verified === true || $verified === 'true');
@@ -94,12 +133,23 @@ if ($email === '' || !$isVerified) {
 }
 
 // 5. Whitelist / active check.
-$stmt = db()->prepare('SELECT id, role, is_active FROM users WHERE email = ?');
+$stmt = db()->prepare('SELECT id, role, is_active, provider_sub FROM users WHERE email = ?');
 $stmt->execute([$email]);
 $user = $stmt->fetch();
 
 if (!$user || (int)$user['is_active'] !== 1) {
+    error_log('AUTH login denied (not whitelisted or inactive): ' . $email);
     callback_fail(403, 'Access denied. Your account is not authorized.');
+}
+
+// Bind the provider subject on first login; reject any later mismatch so a
+// reassigned email address cannot inherit access.
+if ($user['provider_sub'] === null || $user['provider_sub'] === '') {
+    $bind = db()->prepare('UPDATE users SET provider_sub = ? WHERE id = ?');
+    $bind->execute([$sub, (int)$user['id']]);
+} elseif (!hash_equals((string)$user['provider_sub'], $sub)) {
+    error_log('AUTH subject mismatch for user_id=' . (int)$user['id']);
+    callback_fail(403, 'Access denied. This account is bound to a different sign-in identity.');
 }
 
 // 6. Establish the session.

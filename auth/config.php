@@ -289,34 +289,57 @@ function db(): PDO
     return $pdo;
 }
 
-// Schema + seed only once (tracked via PRAGMA user_version).
+// Schema migrations tracked via PRAGMA user_version. Each step is idempotent and
+// runs in its own transaction so existing installs upgrade in place.
 function db_bootstrap(PDO $pdo): void
 {
-    if ((int)$pdo->query('PRAGMA user_version')->fetchColumn() >= 1) {
-        return;
-    }
-    $pdo->beginTransaction();
-    try {
-        $pdo->exec(
-            "CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                email TEXT NOT NULL UNIQUE,
-                role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('user','admin')),
-                is_active INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                last_login TEXT
-            )"
-        );
-        $stmt = $pdo->prepare("INSERT OR IGNORE INTO users (email, role, is_active) VALUES (?, 'admin', 1)");
-        $stmt->execute([strtolower(trim((string)env('INITIAL_ADMIN_EMAIL')))]);
-        $pdo->commit();
-    } catch (Throwable $ex) {
-        if ($pdo->inTransaction()) {
-            $pdo->rollBack();
+    $version = (int)$pdo->query('PRAGMA user_version')->fetchColumn();
+
+    if ($version < 1) {
+        $pdo->beginTransaction();
+        try {
+            $pdo->exec(
+                "CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    email TEXT NOT NULL UNIQUE,
+                    role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('user','admin')),
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    last_login TEXT
+                )"
+            );
+            $stmt = $pdo->prepare("INSERT OR IGNORE INTO users (email, role, is_active) VALUES (?, 'admin', 1)");
+            $stmt->execute([strtolower(trim((string)env('INITIAL_ADMIN_EMAIL')))]);
+            $pdo->exec('PRAGMA user_version=1');
+            $pdo->commit();
+        } catch (Throwable $ex) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $ex;
         }
-        throw $ex;
+        $version = 1;
     }
-    $pdo->exec('PRAGMA user_version=1');
+
+    if ($version < 2) {
+        // Bind each whitelisted email to the provider subject (OIDC "sub") on
+        // first login, so a reassigned email cannot inherit access.
+        $pdo->beginTransaction();
+        try {
+            $pdo->exec('ALTER TABLE users ADD COLUMN provider_sub TEXT');
+            $pdo->exec(
+                'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_provider_sub '
+                . 'ON users(provider_sub) WHERE provider_sub IS NOT NULL'
+            );
+            $pdo->exec('PRAGMA user_version=2');
+            $pdo->commit();
+        } catch (Throwable $ex) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $ex;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
